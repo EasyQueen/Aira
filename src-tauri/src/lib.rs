@@ -1571,7 +1571,7 @@ fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window("main") {
         #[cfg(target_os = "macos")]
         macos_window::configure_spaces_window(&window);
-        anchor_window_to_right(&window, None);
+        let _ = window.set_shadow(false);
         let _ = window.show();
         let _ = window.set_focus();
     }
@@ -2143,6 +2143,48 @@ fn anchor_window_to_right<R: Runtime>(window: &WebviewWindow<R>, target_y: Optio
     }
 }
 
+fn anchor_window_to_top<R: Runtime>(window: &WebviewWindow<R>, target_x: Option<i32>) {
+    let _ = window.set_shadow(false);
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten());
+    if let Some(monitor) = monitor {
+        let area = monitor.work_area();
+        if let Ok(win_size) = window.outer_size() {
+            let max_x = (area.position.x + area.size.width as i32 - win_size.width as i32)
+                .max(area.position.x);
+            let x = match target_x {
+                Some(tx) => tx.clamp(area.position.x, max_x),
+                None => {
+                    area.position.x
+                        + (area.size.width as i32 - win_size.width as i32).max(0) / 2
+                }
+            };
+            let y = area.position.y;
+            let _ = window.set_position(PhysicalPosition::new(x, y));
+        }
+    }
+}
+
+#[tauri::command]
+fn anchor_main_window<R: Runtime>(
+    app: AppHandle<R>,
+    edge: Option<String>,
+    x: Option<i32>,
+    y: Option<i32>,
+) -> Result<(), PetError> {
+    if let Some(window) = app.get_webview_window("main") {
+        if edge.as_deref() == Some("top") {
+            anchor_window_to_top(&window, x);
+        } else {
+            anchor_window_to_right(&window, y);
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn anchor_main_window_right<R: Runtime>(app: AppHandle<R>, y: Option<i32>) -> Result<(), PetError> {
     if let Some(window) = app.get_webview_window("main") {
@@ -2328,6 +2370,7 @@ pub fn run() {
             show_settings_window,
             hide_settings_window,
             check_app_update,
+            anchor_main_window,
             anchor_main_window_right
         ])
         .run(tauri::generate_context!())

@@ -1,4 +1,12 @@
 import './style.css'
+import {
+  computeAnchoredPosition,
+  computeDockWindowSize,
+  generateDockPath,
+  normalizeDockEdge,
+  resolveDropDock,
+  type DockEdge,
+} from './dockLayout'
 import { mergeQuotaRows } from './quotaFreshness'
 import { getVersion } from '@tauri-apps/api/app'
 import { invoke } from '@tauri-apps/api/core'
@@ -44,6 +52,7 @@ interface PetSettings {
    * Stored as 0–1; settings UI uses percent.
    */
   cardOpacity: number
+  dockEdge?: DockEdge
   windowX?: number
   windowY?: number
   windowMonitor?: { x: number; y: number }
@@ -101,6 +110,7 @@ const defaultSettings: PetSettings = {
   recentUseMinutes: 3,
   showModels: { ...defaultShowModels },
   cardOpacity: 1.0,
+  dockEdge: 'right',
 }
 
 const DISPLAY_COUNT_OPTIONS = [1, 2, 3, 4, 5, 6, 8, 10, 15, 20] as const
@@ -592,6 +602,7 @@ function normalizeSettings(raw: Partial<PetSettings> | null | undefined): PetSet
     recentUseMinutes: clampRecentUseMinutes(raw?.recentUseMinutes),
     showModels: normalizeShowModels(raw?.showModels),
     cardOpacity: clampCardOpacity(raw?.cardOpacity),
+    dockEdge: normalizeDockEdge(raw?.dockEdge),
   }
 }
 
@@ -688,6 +699,7 @@ async function loadSettings(): Promise<void> {
     const raw = localStorage.getItem('sub2api-pet-settings')
     settings = normalizeSettings(raw ? JSON.parse(raw) : null)
     applyCardOpacity()
+    applyDockOrientation()
     return
   }
   if (!appStore) {
@@ -703,6 +715,7 @@ async function loadSettings(): Promise<void> {
   settings = normalizeSettings(await appStore.get<PetSettings>('connection'))
   settings.autoStart = await isEnabled().catch(() => settings.autoStart)
   applyCardOpacity()
+  applyDockOrientation()
 }
 
 async function saveSettings(): Promise<void> {
@@ -717,7 +730,7 @@ async function saveSettings(): Promise<void> {
 
 async function registerPositionPersistence(): Promise<void> {
   if (!isDesktop) return
-  await anchorWindowToRight()
+  await applyWindowSize()
 }
 
 function formatClock(value: string): string {
@@ -1032,6 +1045,7 @@ function createRingBadge(row: AccountQuotaRow): HTMLElement {
 }
 
 function renderPool(): void {
+  applyDockOrientation()
   accountList.replaceChildren()
 
   if (!connected) {
@@ -1045,6 +1059,8 @@ function renderPool(): void {
       void setSettingsOpen(true)
     })
     accountList.append(empty)
+    const size = widgetWindowSize()
+    updateDockBackdrop(size.width, size.height)
     void syncTrayMenu()
     return
   }
@@ -1061,6 +1077,8 @@ function renderPool(): void {
       void setSettingsOpen(true)
     })
     accountList.append(empty)
+    const size = widgetWindowSize()
+    updateDockBackdrop(size.width, size.height)
     void syncTrayMenu()
     return
   }
@@ -1080,6 +1098,8 @@ function renderPool(): void {
       void setSettingsOpen(true)
     })
     accountList.append(empty)
+    const size = widgetWindowSize()
+    updateDockBackdrop(size.width, size.height)
     void syncTrayMenu()
     return
   }
@@ -1193,32 +1213,19 @@ function hasStaleStartupQuota(): boolean {
   })
 }
 
-function generateDockPath(w: number, h: number): string {
-  // Let each shoulder taper smoothly into the screen edge. The vertical
-  // tangent at either end avoids a hard corner; the lower half mirrors it.
-  // The screen-side edge runs straight just past the window so the fill covers
-  // the last pixel column and its stroke is clipped off-screen.
-  const x = (value: number) => Number(((value / 52) * w).toFixed(2))
-  const outside = w + 2
-  const bottom = (value: number) => h - value
-
-  return [
-    `M ${w} 0`,
-    `C ${w} 12, ${x(39)} 22, ${x(25)} 22`,
-    `C ${x(13)} 22, ${x(3)} 28, ${x(1)} 38`,
-    `C 0 43, 0 48, 0 52`,
-    `L 0 ${bottom(52)}`,
-    `C 0 ${bottom(48)}, 0 ${bottom(43)}, ${x(1)} ${bottom(38)}`,
-    `C ${x(3)} ${bottom(28)}, ${x(13)} ${bottom(22)}, ${x(25)} ${bottom(22)}`,
-    `C ${x(39)} ${bottom(22)}, ${w} ${bottom(12)}, ${w} ${h}`,
-    `L ${outside} ${h}`,
-    `L ${outside} 0`,
-    `Z`,
-  ].join(' ')
+function currentDockEdge(): DockEdge {
+  return normalizeDockEdge(settings.dockEdge)
 }
 
-function updateDockBackdrop(w: number, h: number): void {
-  const d = generateDockPath(w, h)
+function applyDockOrientation(edge: DockEdge = currentDockEdge()): void {
+  const isTop = edge === 'top'
+  shell.classList.toggle('is-dock-top', isTop)
+  quotaDock.classList.toggle('is-dock-top', isTop)
+  meterCard.classList.toggle('is-dock-top', isTop)
+}
+
+function updateDockBackdrop(w: number, h: number, edge: DockEdge = currentDockEdge()): void {
+  const d = generateDockPath(w, h, edge)
   const pathEl = document.getElementById('dock-backdrop-path')
   const svgEl = document.getElementById('dock-backdrop-svg')
   if (pathEl) {
@@ -1229,74 +1236,100 @@ function updateDockBackdrop(w: number, h: number): void {
     svgEl.setAttribute('width', String(w))
     svgEl.setAttribute('height', String(h))
   }
+  meterCard.style.width = edge === 'top' ? `${w}px` : ''
+  meterCard.style.height = edge === 'top' ? `${h}px` : ''
   meterCard.style.clipPath = `path('${d}')`
 }
 
-function widgetWindowSize(): { width: number; height: number } {
-  const width = 52
-  const rows = visiblePoolRows()
-  if (!rows.length) {
-    return { width, height: 120 }
-  }
-  const count = rows.length
-  // 44px top flare/padding + count * 40px badge + (count - 1) * 5px gap + 44px bottom flare/padding
-  const height = 88 + count * 40 + (count - 1) * 5
-  return { width, height }
+function widgetWindowSize(
+  edge: DockEdge = currentDockEdge(),
+  maxLogicalSpan?: number,
+): { width: number; height: number } {
+  const count = connected ? visiblePoolRows().length : 0
+  return computeDockWindowSize(edge, count, maxLogicalSpan)
 }
 
-async function anchorWindowToRight(width?: number, height?: number): Promise<void> {
+async function resolveTargetMonitor() {
+  const monitors = await availableMonitors()
+  return (
+    monitors.find(
+      (item) =>
+        item.position.x === settings.windowMonitor?.x &&
+        item.position.y === settings.windowMonitor?.y,
+    ) ?? (await currentMonitor())
+  )
+}
+
+async function anchorWindow(width?: number, height?: number): Promise<void> {
   if (!isDesktop) return
   try {
     const win = getCurrentWindow()
+    const edge = currentDockEdge()
     await win.setShadow(false).catch(() => {})
-    const monitors = await availableMonitors()
-    const monitor = monitors.find((item) =>
-      item.position.x === settings.windowMonitor?.x && item.position.y === settings.windowMonitor?.y,
-    ) ?? await currentMonitor()
+    const monitor = await resolveTargetMonitor()
     if (!monitor) {
-      await invoke('anchor_main_window_right', { y: settings.windowY ?? null })
+      await invoke('anchor_main_window', {
+        edge,
+        x: settings.windowX ?? null,
+        y: settings.windowY ?? null,
+      })
       return
     }
     const workArea = monitor.workArea || {
       position: monitor.position,
       size: monitor.size,
     }
-    const size = widgetWindowSize()
     const scale = monitor.scaleFactor || 1
+    const maxLogicalSpan = edge === 'top' ? workArea.size.width / scale : undefined
+    const size = widgetWindowSize(edge, maxLogicalSpan)
     const winW = Math.round((width ?? size.width) * scale)
     const winH = Math.round((height ?? size.height) * scale)
-    const targetX = workArea.position.x + workArea.size.width - winW
-    const maxY = Math.max(workArea.position.y, workArea.position.y + workArea.size.height - winH)
-    let targetY: number
-    if (typeof settings.windowY === 'number' && Number.isFinite(settings.windowY)) {
-      // Older settings stored logical Y. New positions use physical pixels.
-      const savedY = settings.windowMonitor ? settings.windowY : settings.windowY * scale
-      targetY = Math.round(Math.max(workArea.position.y, Math.min(maxY, savedY)))
-    } else {
-      targetY = Math.round(workArea.position.y + (maxY - workArea.position.y) / 2)
-    }
-    await win.setPosition(new PhysicalPosition(targetX, targetY))
+    const target = computeAnchoredPosition({
+      edge,
+      area: workArea,
+      scaleFactor: scale,
+      windowPhysicalSize: { width: winW, height: winH },
+      savedX: settings.windowX,
+      savedY: settings.windowY,
+      hasSavedMonitor: Boolean(settings.windowMonitor),
+    })
+    await win.setPosition(new PhysicalPosition(target.x, target.y))
     const actualSize = await win.outerSize()
     if (actualSize.width !== winW || actualSize.height !== winH) {
-      const actualMaxY = Math.max(workArea.position.y, workArea.position.y + workArea.size.height - actualSize.height)
-      await win.setPosition(new PhysicalPosition(
-        workArea.position.x + workArea.size.width - actualSize.width,
-        Math.max(workArea.position.y, Math.min(actualMaxY, targetY)),
-      ))
+      const adjusted = computeAnchoredPosition({
+        edge,
+        area: workArea,
+        scaleFactor: scale,
+        windowPhysicalSize: { width: actualSize.width, height: actualSize.height },
+        savedX: edge === 'top' ? target.x : settings.windowX,
+        savedY: edge === 'right' ? target.y : settings.windowY,
+        hasSavedMonitor: true,
+      })
+      await win.setPosition(new PhysicalPosition(adjusted.x, adjusted.y))
     }
   } catch (err) {
-    console.error('Failed to anchor window to right:', err)
+    console.error('Failed to anchor window:', err)
   }
 }
 
 async function applyWindowSize(): Promise<void> {
   if (!isDesktop || dragActive) return
   const win = getCurrentWindow()
-  const size = widgetWindowSize()
-  updateDockBackdrop(size.width, size.height)
+  const edge = currentDockEdge()
+  applyDockOrientation(edge)
+  let maxLogicalSpan: number | undefined
+  if (edge === 'top') {
+    const monitor = await resolveTargetMonitor().catch(() => null)
+    if (monitor) {
+      const workArea = monitor.workArea || { position: monitor.position, size: monitor.size }
+      maxLogicalSpan = workArea.size.width / (monitor.scaleFactor || 1)
+    }
+  }
+  const size = widgetWindowSize(edge, maxLogicalSpan)
+  updateDockBackdrop(size.width, size.height, edge)
   await win.setSize(new LogicalSize(size.width, size.height))
   await win.setShadow(false).catch(() => {})
-  await anchorWindowToRight(size.width, size.height)
+  await anchorWindow(size.width, size.height)
 }
 
 /** Fill the in-page settings form (browser fallback only). */
@@ -1370,10 +1403,21 @@ async function onSettingsChanged(kind: string, payload?: unknown): Promise<void>
     return
   }
 
-  // Prefer payload from settings window (avoids store cache races across webviews).
+  // Prefer payload from settings window (avoids store cache races across webviews),
+  // while preserving live dock placement owned by the main window.
+  const livePlacement = {
+    dockEdge: settings.dockEdge,
+    windowX: settings.windowX,
+    windowY: settings.windowY,
+    windowMonitor: settings.windowMonitor,
+  }
   if (payload && typeof payload === 'object') {
-    settings = normalizeSettings(payload as Partial<PetSettings>)
+    settings = normalizeSettings({
+      ...(payload as Partial<PetSettings>),
+      ...livePlacement,
+    })
     applyCardOpacity()
+    applyDockOrientation()
   } else {
     await loadSettings()
   }
@@ -1661,14 +1705,25 @@ async function finishDrag(event: PointerEvent): Promise<void> {
         ?? await currentMonitor()
       if (monitor) {
         const area = monitor.workArea || { position: monitor.position, size: monitor.size }
-        const windowHeight = Math.round(widgetWindowSize().height * (monitor.scaleFactor || 1))
-        const maxY = Math.max(area.position.y, area.position.y + area.size.height - windowHeight)
-        const finalY = Math.round(Math.max(
-          area.position.y,
-          Math.min(maxY, dragStartWindow.y + pointerPosition.y - dragStartCursor.y),
-        ))
+        const scale = monitor.scaleFactor || 1
+        const topMaxSpan = area.size.width / scale
+        const drop = resolveDropDock({
+          previousEdge: currentDockEdge(),
+          area,
+          scaleFactor: scale,
+          pointer: pointerPosition,
+          dragStartWindow,
+          dragStartCursor,
+          rightWindowSize: widgetWindowSize('right'),
+          topWindowSize: widgetWindowSize('top', topMaxSpan),
+        })
+        settings.dockEdge = drop.edge
         settings.windowMonitor = { x: monitor.position.x, y: monitor.position.y }
-        settings.windowY = finalY
+        if (drop.edge === 'top' && typeof drop.x === 'number') {
+          settings.windowX = drop.x
+        } else if (typeof drop.y === 'number') {
+          settings.windowY = drop.y
+        }
         await saveSettings()
         await applyWindowSize()
       }
@@ -1813,6 +1868,7 @@ async function initialize(): Promise<void> {
   if (isDesktop) await getCurrentWindow().setAlwaysOnTop(settings.alwaysOnTop)
   if (!connected) {
     renderPool()
+    await applyWindowSize()
     await setSettingsOpen(true)
     return
   }

@@ -2,6 +2,7 @@
  * Independent settings window — keeps the pet window visible and untouched.
  */
 import './settings.css'
+import { normalizeDockEdge, type DockEdge } from './dockLayout'
 import { getVersion } from '@tauri-apps/api/app'
 import { invoke } from '@tauri-apps/api/core'
 import { emitTo } from '@tauri-apps/api/event'
@@ -37,6 +38,7 @@ interface PetSettings {
   recentUseMinutes: number
   showModels: ModelVisibility
   cardOpacity: number
+  dockEdge?: DockEdge
   windowX?: number
   windowY?: number
   windowMonitor?: { x: number; y: number }
@@ -65,6 +67,7 @@ const defaultSettings: PetSettings = {
   recentUseMinutes: 3,
   showModels: { ...defaultShowModels },
   cardOpacity: 0.92,
+  dockEdge: 'right',
 }
 
 const DISPLAY_COUNT_OPTIONS = [1, 2, 3, 4, 5, 6, 8, 10, 15, 20] as const
@@ -361,6 +364,7 @@ function normalizeSettings(raw: Partial<PetSettings> | null | undefined): PetSet
     recentUseMinutes: clampRecentUseMinutes(raw?.recentUseMinutes),
     showModels: normalizeShowModels(raw?.showModels),
     cardOpacity: clampCardOpacity(raw?.cardOpacity),
+    dockEdge: normalizeDockEdge(raw?.dockEdge),
   }
 }
 
@@ -417,6 +421,13 @@ async function loadSettings(): Promise<void> {
     return
   }
   const store = await ensureStore()
+  if (store) {
+    try {
+      await store.reload()
+    } catch {
+      // reload is best-effort
+    }
+  }
   settings = normalizeSettings(store ? await store.get<PetSettings>('connection') : null)
   settings.autoStart = await isEnabled().catch(() => settings.autoStart)
 }
@@ -534,6 +545,23 @@ async function saveConnectedSettings(): Promise<void> {
   saveButton.textContent = '保存中…'
 
   try {
+    // Refresh dock placement written by the main window while settings was open.
+    const store = await ensureStore()
+    if (store) {
+      try {
+        await store.reload()
+        const latest = await store.get<PetSettings>('connection')
+        if (latest) {
+          settings.dockEdge = normalizeDockEdge(latest.dockEdge)
+          settings.windowX = latest.windowX
+          settings.windowY = latest.windowY
+          settings.windowMonitor = latest.windowMonitor
+        }
+      } catch {
+        // best-effort; main also preserves live placement on save
+      }
+    }
+
     // Keep connection identity in sync when the user edits them while logged in.
     const baseUrl = baseUrlInput.value.trim().replace(/\/+$/, '')
     const email = emailInput.value.trim()

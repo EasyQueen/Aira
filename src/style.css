@@ -213,6 +213,51 @@ html.is-dragging * {
   padding: 0;
 }
 
+/* —— Top-edge horizontal capsule variant —— */
+.quota-panel.is-dock-top {
+  flex-direction: row;
+  max-height: 100%;
+}
+
+.quota-panel.is-dock-top .meter-card {
+  flex-direction: row;
+  width: auto;
+  height: 52px;
+  max-height: 100%;
+  padding: 4px 42px 2px 42px;
+}
+
+.quota-panel.is-dock-top .meter-board {
+  flex-direction: row;
+  justify-content: safe center;
+  width: auto;
+  max-width: 100%;
+  height: 100%;
+  padding: 3px 2px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.quota-panel.is-dock-top .meter-board::-webkit-scrollbar {
+  display: none;
+}
+
+.quota-panel.is-dock-top .meter-empty {
+  min-width: 96px;
+  padding: 4px 8px;
+  gap: 2px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.pet-shell.is-dock-top .toast {
+  white-space: nowrap;
+  max-width: calc(100% - 24px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .meter-empty {
   min-width: 50px;
   padding: 14px 4px;
